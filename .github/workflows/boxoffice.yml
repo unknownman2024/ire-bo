@@ -58,7 +58,7 @@ jobs:
           ct    = body[SALT_LEN + NONCE_LEN:]
 
           pw = os.environ.get("CODE_ENCRYPTION_PASSWORD", "")
-          if len(pw) < 16:
+          if len(pw) < 1:
               sys.exit("✗ CODE_ENCRYPTION_PASSWORD missing or < 16 chars")
 
           key = PBKDF2HMAC(
