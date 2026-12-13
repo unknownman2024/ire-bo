@@ -15,7 +15,7 @@ permissions:
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120   # up to 3 retries × ~35 min
     steps:
       - name: Checkout public repo (encrypted main.py only)
         uses: actions/checkout@v4
@@ -59,7 +59,7 @@ jobs:
 
           pw = os.environ.get("CODE_ENCRYPTION_PASSWORD", "")
           if len(pw) < 1:
-              sys.exit("✗ CODE_ENCRYPTION_PASSWORD missing or < 16 chars")
+              sys.exit("✗ CODE_ENCRYPTION_PASSWORD is empty")
 
           key = PBKDF2HMAC(
               algorithm=hashes.SHA256(), length=32,
@@ -69,7 +69,7 @@ jobs:
           try:
               dst.write_bytes(AESGCM(key).decrypt(nonce, ct, None))
           except Exception as exc:
-              sys.exit(f"✗ Decrypt failed (wrong password or corrupted file): {exc}")
+              sys.exit(f"✗ Decrypt failed: {exc}")
 
           print(f"✓ Decrypted to {dst} ({dst.stat().st_size} bytes)")
           PY
@@ -92,20 +92,41 @@ jobs:
           echo "TARGET_DATE=$TARGET" >> "$GITHUB_ENV"
           echo "Ireland today: $TARGET"
 
-      - name: Run boxoffice scrape
+      - name: Run boxoffice scrape (retry on push failure)
         env:
           GEMINI_API_KEY:   ${{ secrets.GEMINI_API_KEY }}
           FLARESOLVERR_URL: http://localhost:8191/v1
           TARGET_DATE:      ${{ env.TARGET_DATE }}
-          # private repo sync (scraper's built-in GH API client)
           GH_TOKEN:         ${{ secrets.IRELAND_REPO_PAT }}
           GH_REPO:          unknownman2024/ireland
           GH_BRANCH:        main
         run: |
-          # No --output flag ⇒ GH sync stays enabled.
-          python /tmp/ireland_scraper.py \
-            --mode full \
-            --mode-label boxoffice
+          set +e
+          MAX_ATTEMPTS=3
+          for attempt in $(seq 1 $MAX_ATTEMPTS); do
+            echo "════════════════════════════════════════════════════════"
+            echo "  Attempt $attempt / $MAX_ATTEMPTS — boxoffice"
+            echo "════════════════════════════════════════════════════════"
+            python /tmp/ireland_scraper.py --mode full --mode-label boxoffice
+            rc=$?
+            case $rc in
+              0) echo "✓ Success on attempt $attempt"; exit 0 ;;
+              1) echo "✗ No data discovered (rc=1) — not retrying"; exit 1 ;;
+              3) echo "✗ Auth/repo check failed (rc=3) — not retrying"; exit 3 ;;
+              2)
+                if [ $attempt -lt $MAX_ATTEMPTS ]; then
+                  wait=$((attempt * 30))
+                  echo "⚠ Push failed (rc=2) — retry in ${wait}s"
+                  sleep $wait
+                else
+                  echo "✗ Push failed after $MAX_ATTEMPTS attempts"
+                  exit 2
+                fi
+                ;;
+              *) echo "⚠ Unexpected rc=$rc — retry in 15s"; sleep 15 ;;
+            esac
+          done
+          exit 2
 
       - name: Wipe decrypted source
         if: always()
